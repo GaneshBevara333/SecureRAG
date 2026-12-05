@@ -1,0 +1,29 @@
+Metadata-Version: 2.4
+Name: securerag-backend
+Version: 0.1.0
+Summary: Multi-tenant RAG platform with retrieval-time access control
+Author: SecureRAG Team
+Requires-Python: >=3.11
+Requires-Dist: fastapi>=0.110.0
+Requires-Dist: uvicorn>=0.28.0
+Requires-Dist: pydantic>=2.6.0
+Requires-Dist: pydantic-settings>=2.2.0
+Requires-Dist: sqlalchemy>=2.0.28
+Requires-Dist: alembic>=1.13.1
+Requires-Dist: psycopg[binary]>=3.1.18
+Requires-Dist: pgvector>=0.2.5
+Requires-Dist: python-multipart>=0.0.9
+Requires-Dist: pypdf>=4.0.0
+Requires-Dist: sentence-transformers>=2.5.0
+Requires-Dist: langchain>=0.1.12
+Requires-Dist: langchain-community>=0.0.28
+Requires-Dist: langchain-core>=0.1.30
+Requires-Dist: langchain-groq>=0.1.0
+Requires-Dist: langchain-google-genai>=1.0.0
+Requires-Dist: passlib[argon2]>=1.7.4
+Requires-Dist: bcrypt>=4.0.0
+Requires-Dist: pyjwt>=2.8.0
+Requires-Dist: httpx>=0.27.0
+Provides-Extra: dev
+Requires-Dist: pytest>=8.0.0; extra == "dev"
+Requires-Dist: pytest-asyncio>=0.23.5; extra == "dev"

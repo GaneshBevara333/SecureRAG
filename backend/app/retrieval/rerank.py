@@ -1,7 +1,10 @@
+import logging
 import os
-from typing import List, Optional, Tuple
+from typing import List, Optional
 from app.config import get_settings
 from app.retrieval.search import SearchResult
+
+logger = logging.getLogger(__name__)
 
 _reranker_instance = None
 
@@ -65,6 +68,7 @@ class RerankerService:
                 if hasattr(scores, "tolist"):
                     scores = scores.tolist()
             except Exception:
+                logger.exception("Reranker model failed to load; falling back to keyword-overlap scoring")
                 scores = _mock_rerank_scores(query, [c.text for c in candidates])
 
         # Pair candidates with scores and sort descending

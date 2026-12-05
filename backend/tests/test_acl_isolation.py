@@ -1,5 +1,4 @@
 import io
-import pytest
 
 
 def register_user(client, org_name: str, email: str, password: str = "password123"):

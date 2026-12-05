@@ -1,6 +1,5 @@
 import uuid
 from datetime import datetime, timezone
-from typing import Optional, List, Any
 from sqlalchemy import (
     Column,
     String,
@@ -10,7 +9,6 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Text,
-    Index,
     JSON,
 )
 from sqlalchemy.orm import relationship

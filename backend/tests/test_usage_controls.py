@@ -1,5 +1,4 @@
-import pytest
-from app.db.models import QueryLog, Organization, User
+from app.db.models import QueryLog
 from app.auth.rate_limit import rate_limiter
 
 

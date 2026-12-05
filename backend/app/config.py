@@ -8,10 +8,11 @@ class Settings(BaseSettings):
     DATABASE_URL: str = "postgresql+psycopg://user:pass@localhost:5432/securerag"
     JWT_SECRET: str = "change-me"
     JWT_EXPIRE_MINUTES: int = 60
+    MAX_UPLOAD_MB: int = 25
     GROQ_API_KEY: str = ""
-    GROQ_MODEL: str = "llama-3.3-70b-versatile"
+    GROQ_MODEL: str = "openai/gpt-oss-120b"
     GEMINI_API_KEY: str = ""
-    GEMINI_MODEL: str = "gemini-1.5-flash"
+    GEMINI_MODEL: str = "gemini-3.5-flash"
     EMBED_MODEL: str = "BAAI/bge-small-en-v1.5"
     RERANK_MODEL: str = "cross-encoder/ms-marco-MiniLM-L-6-v2"
     RATE_LIMIT_PER_MIN: int = 20

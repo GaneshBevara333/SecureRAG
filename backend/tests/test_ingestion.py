@@ -1,4 +1,4 @@
-from app.db.models import Organization, User, Document, Chunk
+from app.db.models import Organization, User, Chunk
 from app.ingestion.loaders import load_file_content
 from app.ingestion.pipeline import ingest_document
 

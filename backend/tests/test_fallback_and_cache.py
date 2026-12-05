@@ -1,11 +1,9 @@
-import pytest
 from langchain_core.messages import AIMessage
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.outputs import ChatResult, ChatGeneration
 from app.auth.rate_limit import rate_limiter
-from app.db.models import QueryLog, Organization, ResponseCache
+from app.db.models import QueryLog
 from app.llm import providers
-from app.llm.cache import compute_cache_key, get_corpus_version, bump_corpus_version
 
 
 def _register(client, email: str, org_name: str = "Cache Corp"):
@@ -195,3 +193,25 @@ def test_cache_invalidation_on_upload_and_delete(client, db_session):
     q5 = client.post("/query", headers=headers, json={"question": q, "mode": "standard"})
     assert q5.status_code == 200
     assert q5.json()["cache_hit"] is False
+
+
+def test_llm_failure_returns_503_not_500(client, monkeypatch):
+    """When every LLM provider fails, the API should return a readable 503, not a bare 500."""
+    from app.llm import providers
+
+    class BoomModel:
+        def invoke(self, *args, **kwargs):
+            raise RuntimeError("provider exploded")
+
+    reg = client.post("/auth/register", json={"org_name": "Boom", "email": "boom@x.com", "password": "secret123"})
+    headers = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+    client.post(
+        "/documents",
+        headers=headers,
+        files={"file": ("a.txt", b"warranty is 24 months for the widget", "text/plain")},
+        data={"visibility": "org"},
+    )
+    monkeypatch.setattr(providers, "get_llm", lambda *a, **k: BoomModel())
+    res = client.post("/query", headers=headers, json={"question": "what is the warranty period for the widget?"})
+    assert res.status_code == 503
+    assert "language model" in res.json()["detail"].lower()

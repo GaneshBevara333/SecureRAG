@@ -130,12 +130,12 @@ export default function DocumentsPage({ user }) {
           {/* File input */}
           <div className="sm:col-span-2">
             <label className="block text-xs font-semibold uppercase text-gray-600 mb-1">
-              Select File (TXT, MD, PDF)
+              Select File (PDF, DOCX, PPTX, TXT, MD, or image)
             </label>
             <input
               id="file-upload-input"
               type="file"
-              accept=".txt,.md,.pdf,text/plain,text/markdown,application/pdf"
+              accept=".pdf,.docx,.pptx,.txt,.md,.png,.jpg,.jpeg,.webp,.bmp,.tif,.tiff"
               required
               onChange={(e) => setFile(e.target.files[0] || null)}
               className="w-full text-xs text-gray-500 file:mr-3 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-indigo-50 file:text-indigo-700 hover:file:bg-indigo-100 border border-gray-300 rounded-lg cursor-pointer"
@@ -234,7 +234,7 @@ export default function DocumentsPage({ user }) {
             <FileText className="h-10 w-10 mx-auto text-gray-300 mb-2" />
             <p className="text-sm font-medium text-gray-600">No documents found</p>
             <p className="text-xs text-gray-400 mt-1">
-              Upload a PDF, TXT or MD document above to begin querying.
+              Upload a PDF, Word, PowerPoint, text or image file above to begin querying.
             </p>
           </div>
         ) : (

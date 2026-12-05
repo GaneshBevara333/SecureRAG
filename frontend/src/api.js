@@ -25,6 +25,30 @@ export function setUser(user) {
   }
 }
 
+async function raiseForStatus(res, endpoint) {
+  if (res.status === 401 && endpoint !== '/auth/login' && endpoint !== '/auth/register') {
+    setToken(null);
+    setUser(null);
+    window.location.reload();
+    throw new Error('Session expired. Please sign in again.');
+  }
+  let errDetail = 'Request failed';
+  try {
+    const text = await res.text();
+    try {
+      const errJson = JSON.parse(text);
+      errDetail = errJson.detail || JSON.stringify(errJson);
+    } catch {
+      errDetail = text || `Request failed with status ${res.status}`;
+    }
+  } catch {
+    errDetail = `Request failed with status ${res.status}`;
+  }
+  const err = new Error(errDetail);
+  err.status = res.status;
+  throw err;
+}
+
 async function request(endpoint, options = {}) {
   const headers = { ...options.headers };
   const token = getToken();
@@ -50,30 +74,65 @@ async function request(endpoint, options = {}) {
   }
 
   if (!res.ok) {
-    if (res.status === 401 && endpoint !== '/auth/login' && endpoint !== '/auth/register') {
-      setToken(null);
-      setUser(null);
-      window.location.reload();
-      throw new Error('Session expired. Please sign in again.');
-    }
-    let errDetail = 'Request failed';
-    try {
-      const text = await res.text();
-      try {
-        const errJson = JSON.parse(text);
-        errDetail = errJson.detail || JSON.stringify(errJson);
-      } catch {
-        errDetail = text || `Request failed with status ${res.status}`;
-      }
-    } catch {
-      errDetail = `Request failed with status ${res.status}`;
-    }
-    const err = new Error(errDetail);
-    err.status = res.status;
-    throw err;
+    await raiseForStatus(res, endpoint);
   }
 
   return res.json();
+}
+
+// Streams an answer from POST /query/stream (Server-Sent Events).
+// Calls onToken(text) for every piece of the answer and resolves with the final "done" event.
+async function streamQuery(data, onToken) {
+  const headers = { 'Content-Type': 'application/json' };
+  const token = getToken();
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
+  }
+
+  let res;
+  try {
+    res = await fetch(`${API_BASE}/query/stream`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(data),
+    });
+  } catch {
+    throw new Error('Cannot reach backend server. Please make sure the FastAPI backend is running on port 8000.');
+  }
+
+  if (!res.ok) {
+    await raiseForStatus(res, '/query/stream');
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let doneEvent = null;
+
+  const handleBlock = (block) => {
+    const line = block.split('\n').find((l) => l.startsWith('data:'));
+    if (!line) return;
+    const evt = JSON.parse(line.slice(5).trim());
+    if (evt.type === 'token') onToken(evt.text);
+    else if (evt.type === 'error') throw new Error(evt.detail);
+    else if (evt.type === 'done') doneEvent = evt;
+  };
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let idx;
+    while ((idx = buffer.indexOf('\n\n')) !== -1) {
+      const block = buffer.slice(0, idx);
+      buffer = buffer.slice(idx + 2);
+      handleBlock(block);
+    }
+  }
+  if (!doneEvent) {
+    throw new Error('The connection closed before the answer finished. Please try again.');
+  }
+  return doneEvent;
 }
 
 export const api = {
@@ -95,6 +154,7 @@ export const api = {
   deleteDocument: (id) => request(`/documents/${id}`, { method: 'DELETE' }),
 
   // Query & Chat
+  streamQuery,
   runQuery: (data) => request('/query', { method: 'POST', body: JSON.stringify(data) }),
   submitFeedback: (data) => request('/feedback', { method: 'POST', body: JSON.stringify(data) }),
 

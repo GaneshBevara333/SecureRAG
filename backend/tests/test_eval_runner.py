@@ -1,7 +1,5 @@
-import pytest
 from app.auth.rate_limit import rate_limiter
 from app.evals.judge import judge_service
-from app.db.models import EvalRun, EvalResult, EvalCase
 
 
 def _setup_org_with_docs_and_cases(client):

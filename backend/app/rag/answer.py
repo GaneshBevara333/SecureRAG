@@ -1,13 +1,52 @@
+import logging
 import time
-from typing import Dict, Any, List, Optional
-from sqlalchemy.orm import Session
+from dataclasses import dataclass
+from typing import Any, Dict, Iterator, List, Optional
+
 from langchain_core.messages import SystemMessage, HumanMessage
+from sqlalchemy.orm import Session
+
 from app.retrieval.search import retrieve_chunks, SearchResult
 from app.llm.prompts import SYSTEM_PROMPT, format_context, build_rag_prompt
 from app.llm import providers
+from app.rag.history import clean_history, format_history, rewrite_question
+
+logger = logging.getLogger(__name__)
+
+NOT_FOUND_TEXT = "not found in your documents"
 
 
-def generate_rag_answer(
+class LLMUnavailableError(RuntimeError):
+    """Raised when every configured LLM provider fails to produce an answer."""
+
+
+@dataclass
+class PreparedAnswer:
+    """Everything needed to call the LLM: retrieved chunks plus the finished prompt."""
+
+    question: str
+    chunks: List[SearchResult]
+    messages: list
+    prompt_str: str
+    start_time: float
+
+
+def _content_to_text(content: Any) -> str:
+    """Normalize LLM message content (a string, or a list of text blocks) to plain text."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for item in content:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict) and isinstance(item.get("text"), str):
+                parts.append(item["text"])
+        return "".join(parts)
+    return str(content)
+
+
+def prepare_answer(
     db: Session,
     question: str,
     org_id: Optional[str] = None,
@@ -16,13 +55,18 @@ def generate_rag_answer(
     team_ids: Optional[List[str]] = None,
     retrieval_mode: str = "hybrid+rerank",
     top_k: Optional[int] = None,
-) -> Dict[str, Any]:
-    """Retrieve relevant chunks with ACL enforcement and generate grounded answer with citations."""
+    history: Optional[List[Dict[str, Any]]] = None,
+) -> PreparedAnswer:
+    """Retrieve ACL-filtered chunks (using conversation memory) and build the LLM prompt."""
     start_time = time.perf_counter()
+
+    # Conversation memory: turn follow-ups ("make questions from it") into a standalone search query
+    recent_history = clean_history(history)
+    search_query = rewrite_question(question, recent_history) if recent_history else question
 
     chunks: List[SearchResult] = retrieve_chunks(
         db=db,
-        query=question,
+        query=search_query,
         org_id=org_id,
         user_id=user_id,
         is_admin=is_admin,
@@ -31,54 +75,61 @@ def generate_rag_answer(
         top_k=top_k,
     )
 
-    if not chunks:
-        latency_ms = (time.perf_counter() - start_time) * 1000.0
-        prompt_tokens = max(1, (len(SYSTEM_PROMPT) + len(question)) // 4)
-        completion_tokens = max(1, len("not found in your documents") // 4)
-        return {
-            "answer": "not found in your documents",
-            "citations": [],
-            "latency_ms": round(latency_ms, 2),
-            "cache_hit": False,
-            "provider": "none",
-            "retrieved_chunk_ids": [],
-            "scores": [],
-            "prompt_tokens": prompt_tokens,
-            "completion_tokens": completion_tokens,
-        }
-
     context_str = format_context(chunks)
-    prompt_str = build_rag_prompt(question, context_str)
-
+    prompt_str = build_rag_prompt(question, context_str, format_history(recent_history))
     messages = [
         SystemMessage(content=SYSTEM_PROMPT),
         HumanMessage(content=prompt_str),
     ]
+    return PreparedAnswer(
+        question=question,
+        chunks=chunks,
+        messages=messages,
+        prompt_str=prompt_str,
+        start_time=start_time,
+    )
 
-    llm = providers.get_llm()
-    response = llm.invoke(messages)
-    answer_text = response.content if isinstance(response.content, str) else str(response.content)
-    latency_ms = (time.perf_counter() - start_time) * 1000.0
+
+def _not_found_result(prep: PreparedAnswer) -> Dict[str, Any]:
+    latency_ms = (time.perf_counter() - prep.start_time) * 1000.0
+    return {
+        "answer": NOT_FOUND_TEXT,
+        "citations": [],
+        "latency_ms": round(latency_ms, 2),
+        "cache_hit": False,
+        "provider": "none",
+        "retrieved_chunk_ids": [],
+        "scores": [],
+        "prompt_tokens": max(1, (len(SYSTEM_PROMPT) + len(prep.question)) // 4),
+        "completion_tokens": max(1, len(NOT_FOUND_TEXT) // 4),
+    }
+
+
+def _finish(prep: PreparedAnswer, answer_text: str, response: Any, llm: Any) -> Dict[str, Any]:
+    """Build the final result dict (citations, token counts, provider) from an LLM response."""
+    latency_ms = (time.perf_counter() - prep.start_time) * 1000.0
 
     prompt_tokens = 0
     completion_tokens = 0
-
-    if hasattr(response, "usage_metadata") and response.usage_metadata:
-        prompt_tokens = response.usage_metadata.get("input_tokens", 0)
-        completion_tokens = response.usage_metadata.get("output_tokens", 0)
-
-    if not prompt_tokens and hasattr(response, "response_metadata") and response.response_metadata:
-        token_usage = response.response_metadata.get("token_usage", {})
-        if token_usage:
-            prompt_tokens = token_usage.get("prompt_tokens", 0)
-            completion_tokens = token_usage.get("completion_tokens", 0)
+    if response is not None:
+        usage = getattr(response, "usage_metadata", None)
+        if usage:
+            prompt_tokens = usage.get("input_tokens", 0)
+            completion_tokens = usage.get("output_tokens", 0)
+        if not prompt_tokens:
+            meta = getattr(response, "response_metadata", None)
+            if meta:
+                token_usage = meta.get("token_usage", {})
+                if token_usage:
+                    prompt_tokens = token_usage.get("prompt_tokens", 0)
+                    completion_tokens = token_usage.get("completion_tokens", 0)
 
     if prompt_tokens == 0:
-        prompt_tokens = max(1, (len(SYSTEM_PROMPT) + len(prompt_str)) // 4)
+        prompt_tokens = max(1, (len(SYSTEM_PROMPT) + len(prep.prompt_str)) // 4)
     if completion_tokens == 0:
         completion_tokens = max(1, len(answer_text) // 4)
 
-    if answer_text.strip().lower() == "not found in your documents":
+    if answer_text.strip().lower() == NOT_FOUND_TEXT:
         citations = []
     else:
         citations = [
@@ -90,19 +141,96 @@ def generate_rag_answer(
                 "chunk_index": c.chunk_index,
                 "score": round(c.score, 4),
             }
-            for c in chunks
+            for c in prep.chunks
         ]
-
-    provider_name = providers.determine_provider(response, llm)
 
     return {
         "answer": answer_text,
         "citations": citations,
         "latency_ms": round(latency_ms, 2),
         "cache_hit": False,
-        "provider": provider_name,
-        "retrieved_chunk_ids": [c.chunk_id for c in chunks],
-        "scores": [c.score for c in chunks],
+        "provider": providers.determine_provider(response, llm),
+        "retrieved_chunk_ids": [c.chunk_id for c in prep.chunks],
+        "scores": [c.score for c in prep.chunks],
         "prompt_tokens": prompt_tokens,
         "completion_tokens": completion_tokens,
     }
+
+
+def generate_rag_answer(
+    db: Session,
+    question: str,
+    org_id: Optional[str] = None,
+    user_id: Optional[str] = None,
+    is_admin: bool = False,
+    team_ids: Optional[List[str]] = None,
+    retrieval_mode: str = "hybrid+rerank",
+    top_k: Optional[int] = None,
+    history: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """Retrieve relevant chunks with ACL enforcement and generate grounded answer with citations."""
+    prep = prepare_answer(
+        db, question, org_id, user_id, is_admin, team_ids, retrieval_mode, top_k, history
+    )
+    if not prep.chunks:
+        return _not_found_result(prep)
+
+    try:
+        llm = providers.get_llm()
+        response = llm.invoke(prep.messages)
+    except Exception as exc:
+        logger.exception("LLM call failed")
+        raise LLMUnavailableError(f"{type(exc).__name__}: {exc}") from exc
+
+    answer_text = _content_to_text(response.content)
+    if not answer_text.strip():
+        raise LLMUnavailableError("The model returned an empty answer")
+    return _finish(prep, answer_text, response, llm)
+
+
+def stream_rag_answer(
+    db: Session,
+    question: str,
+    org_id: Optional[str] = None,
+    user_id: Optional[str] = None,
+    is_admin: bool = False,
+    team_ids: Optional[List[str]] = None,
+    retrieval_mode: str = "hybrid+rerank",
+    top_k: Optional[int] = None,
+    history: Optional[List[Dict[str, Any]]] = None,
+) -> Iterator[Dict[str, Any]]:
+    """Same pipeline as generate_rag_answer, but yields the answer piece by piece.
+
+    Yields {"type": "token", "text": ...} for each piece, then one final
+    {"type": "result", "result": {...}} with citations, latency and token counts.
+    """
+    prep = prepare_answer(
+        db, question, org_id, user_id, is_admin, team_ids, retrieval_mode, top_k, history
+    )
+    if not prep.chunks:
+        yield {"type": "token", "text": NOT_FOUND_TEXT}
+        yield {"type": "result", "result": _not_found_result(prep)}
+        return
+
+    parts: List[str] = []
+    merged = None
+    llm = None
+    try:
+        llm = providers.get_llm()
+        for chunk in llm.stream(prep.messages):
+            text = _content_to_text(chunk.content)
+            if text:
+                parts.append(text)
+                yield {"type": "token", "text": text}
+            try:
+                merged = chunk if merged is None else merged + chunk
+            except Exception:
+                merged = chunk  # some chunk types can't be merged; keep the latest for metadata
+    except Exception as exc:
+        logger.exception("LLM streaming failed")
+        raise LLMUnavailableError(f"{type(exc).__name__}: {exc}") from exc
+
+    answer_text = "".join(parts)
+    if not answer_text.strip():
+        raise LLMUnavailableError("The model returned an empty answer")
+    yield {"type": "result", "result": _finish(prep, answer_text, merged, llm)}

@@ -1,8 +1,11 @@
+import logging
 import os
 import hashlib
 import math
 from typing import List, Optional
 from app.config import get_settings
+
+logger = logging.getLogger(__name__)
 
 _model_instance = None
 
@@ -57,6 +60,7 @@ class EmbeddingService:
             return [e.tolist() for e in embeddings]
         except Exception:
             # Fallback to pseudo embedding if model loading fails
+            logger.exception("Embedding model failed to load; using fake pseudo-embeddings (retrieval quality will be poor)")
             return [_pseudo_embedding(t) for t in texts]
 
     def embed_query(self, text: str) -> List[float]:

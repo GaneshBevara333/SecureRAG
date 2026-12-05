@@ -1,6 +1,5 @@
-import pytest
 from app.auth.rate_limit import rate_limiter
-from app.db.models import QueryLog, Feedback, EvalCase
+from app.db.models import QueryLog
 
 
 def _register(client, email: str, org_name: str = "Test Org", role: str = "admin"):

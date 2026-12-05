@@ -1,8 +1,10 @@
-from typing import List, Optional
+from typing import Optional
 from fastapi import APIRouter, Depends, UploadFile, File, Form, HTTPException, status
 from sqlalchemy.orm import Session
 from app.db.session import get_db
 from app.db.models import Document, Team
+from app.config import get_settings
+from app.ingestion.loaders import DocumentLoadError, UnsupportedFileTypeError
 from app.ingestion.pipeline import ingest_document
 from app.auth.deps import get_current_user, CurrentUser
 from app.retrieval.acl import build_acl_condition
@@ -12,7 +14,7 @@ router = APIRouter(prefix="/documents", tags=["documents"])
 
 
 @router.post("")
-async def upload_document(
+def upload_document(
     file: UploadFile = File(...),
     title: Optional[str] = Form(None),
     visibility: str = Form("private"),
@@ -54,12 +56,19 @@ async def upload_document(
             )
 
     filename = file.filename or "uploaded_file.txt"
-    content = await file.read()
+    content = file.file.read()
 
     if not content:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Uploaded file is empty.",
+        )
+
+    max_mb = get_settings().MAX_UPLOAD_MB
+    if len(content) > max_mb * 1024 * 1024:
+        raise HTTPException(
+            status_code=413,
+            detail=f"File is too large. The limit is {max_mb} MB.",
         )
 
     try:
@@ -84,6 +93,10 @@ async def upload_document(
             "version": doc.version,
             "chunk_count": len(doc.chunks),
         }
+    except UnsupportedFileTypeError as e:
+        raise HTTPException(status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, detail=str(e))
+    except DocumentLoadError as e:
+        raise HTTPException(status_code=422, detail=str(e))
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,

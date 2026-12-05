@@ -2,7 +2,7 @@ import time
 import re
 import hashlib
 import threading
-from typing import Dict, Optional
+from typing import Dict
 from langchain_core.messages import SystemMessage, HumanMessage
 from app.llm.providers import get_llm, StubChatModel
 

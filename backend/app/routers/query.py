@@ -1,22 +1,42 @@
+import json
+import logging
 from datetime import datetime
-from typing import Optional, List, Dict, Any
+from typing import Optional, List, Literal
 from pydantic import BaseModel, Field
 from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 from app.db.session import get_db
 from app.db.models import QueryLog
-from app.rag.answer import generate_rag_answer
+from app.rag.answer import generate_rag_answer, stream_rag_answer, LLMUnavailableError
 from app.auth.deps import get_current_user_or_api_key, CurrentUser
 from app.auth.rate_limit import rate_limiter
 from app.llm.cache import get_cached_response, set_cached_response
 
+logger = logging.getLogger(__name__)
+
 router = APIRouter(prefix="/query", tags=["query"])
+
+LLM_FAILED_MESSAGE = (
+    "The language model request failed. Check GROQ_API_KEY / GEMINI_API_KEY "
+    "and model names in your .env, then retry. ({detail})"
+)
+
+
+class ChatTurn(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(..., max_length=8000)
 
 
 class QueryRequest(BaseModel):
     question: str = Field(..., description="The user question to answer")
-    mode: str = Field("standard", description="'standard' or 'agentic'")
+    mode: str = Field("standard", description="Reserved; only 'standard' is supported")
     retrieval_mode: str = Field("hybrid+rerank", description="'dense', 'hybrid', or 'hybrid+rerank'")
+    history: List[ChatTurn] = Field(
+        default_factory=list,
+        max_length=20,
+        description="Recent chat turns (oldest first) so follow-up questions like 'explain it more' work",
+    )
 
 
 class CitationItem(BaseModel):
@@ -67,12 +87,16 @@ def run_query(
     rate_limiter.check(current_user.id)
 
     # 2. Check response cache keyed by sha256(user_id + normalized question + corpus_version)
-    cached = get_cached_response(
-        db=db,
-        user_id=current_user.id,
-        org_id=current_user.org_id,
-        question=payload.question,
-    )
+    # Follow-up questions depend on the conversation, so the cache (keyed by question text only) is skipped for them.
+    has_history = bool(payload.history)
+    cached = None
+    if not has_history:
+        cached = get_cached_response(
+            db=db,
+            user_id=current_user.id,
+            org_id=current_user.org_id,
+            question=payload.question,
+        )
 
     if cached:
         answer = cached["answer"]
@@ -86,15 +110,22 @@ def run_query(
         scores = [c["score"] for c in citations if isinstance(c, dict) and "score" in c]
     else:
         # 3. Execute RAG answer generation with ACL filter inside retrieval
-        result = generate_rag_answer(
-            db=db,
-            question=payload.question,
-            org_id=current_user.org_id,
-            user_id=current_user.id,
-            is_admin=(current_user.role == "admin"),
-            team_ids=current_user.team_ids,
-            retrieval_mode=payload.retrieval_mode,
-        )
+        try:
+            result = generate_rag_answer(
+                db=db,
+                question=payload.question,
+                org_id=current_user.org_id,
+                user_id=current_user.id,
+                is_admin=(current_user.role == "admin"),
+                team_ids=current_user.team_ids,
+                retrieval_mode=payload.retrieval_mode,
+                history=[t.model_dump() for t in payload.history],
+            )
+        except LLMUnavailableError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=LLM_FAILED_MESSAGE.format(detail=str(exc)[:200]),
+            )
         answer = result["answer"]
         citations = result["citations"]
         latency_ms = result["latency_ms"]
@@ -105,21 +136,24 @@ def run_query(
         retrieved_chunk_ids = result.get("retrieved_chunk_ids", [])
         scores = result.get("scores", [])
 
-        # Store response in cache for the user's current corpus_version
-        set_cached_response(
-            db=db,
-            user_id=current_user.id,
-            org_id=current_user.org_id,
-            question=payload.question,
-            answer=answer,
-            citations=citations,
-        )
+        # Store response in cache for the user's current corpus_version (standalone questions only)
+        if not has_history:
+            set_cached_response(
+                db=db,
+                user_id=current_user.id,
+                org_id=current_user.org_id,
+                question=payload.question,
+                answer=answer,
+                citations=citations,
+            )
 
     # 4. Log prompt/completion tokens and query metadata in query_logs table
-    query_log = QueryLog(
+    query_log = _store_query_log(
+        db,
         org_id=current_user.org_id,
         user_id=current_user.id,
         question=payload.question,
+        mode=payload.mode,
         answer=answer,
         retrieved_chunk_ids=retrieved_chunk_ids,
         scores=scores,
@@ -128,11 +162,7 @@ def run_query(
         completion_tokens=completion_tokens,
         provider=provider,
         cache_hit=cache_hit,
-        mode=payload.mode,
     )
-    db.add(query_log)
-    db.commit()
-    db.refresh(query_log)
 
     return QueryResponse(
         answer=answer,
@@ -140,6 +170,162 @@ def run_query(
         latency_ms=latency_ms,
         cache_hit=cache_hit,
         query_log_id=query_log.id,
+    )
+
+
+def _store_query_log(
+    db: Session,
+    *,
+    org_id: str,
+    user_id: str,
+    question: str,
+    mode: str,
+    answer: str,
+    retrieved_chunk_ids: list,
+    scores: list,
+    latency_ms: float,
+    prompt_tokens: int,
+    completion_tokens: int,
+    provider: str,
+    cache_hit: bool,
+) -> QueryLog:
+    query_log = QueryLog(
+        org_id=org_id,
+        user_id=user_id,
+        question=question,
+        answer=answer,
+        retrieved_chunk_ids=retrieved_chunk_ids,
+        scores=scores,
+        latency_ms=latency_ms,
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
+        provider=provider,
+        cache_hit=cache_hit,
+        mode=mode,
+    )
+    db.add(query_log)
+    db.commit()
+    db.refresh(query_log)
+    return query_log
+
+
+def _sse(payload: dict) -> str:
+    """Format one Server-Sent Event."""
+    return f"data: {json.dumps(payload)}\n\n"
+
+
+@router.post("/stream")
+def run_query_stream(
+    payload: QueryRequest,
+    current_user: CurrentUser = Depends(get_current_user_or_api_key),
+    db: Session = Depends(get_db),
+):
+    """
+    Same as POST /query, but streams the answer as Server-Sent Events:
+    {"type": "token", "text": ...} repeatedly, then {"type": "done", ...} (or {"type": "error", ...}).
+    """
+    rate_limiter.check(current_user.id)
+
+    user_id = current_user.id
+    org_id = current_user.org_id
+    is_admin = current_user.role == "admin"
+    team_ids = list(current_user.team_ids or [])
+    history = [t.model_dump() for t in payload.history]
+    has_history = bool(history)
+
+    def event_stream():
+        try:
+            cached = None
+            if not has_history:
+                cached = get_cached_response(db=db, user_id=user_id, org_id=org_id, question=payload.question)
+
+            if cached:
+                answer = cached["answer"]
+                citations = cached["citations"]
+                yield _sse({"type": "token", "text": answer})
+                log = _store_query_log(
+                    db,
+                    org_id=org_id,
+                    user_id=user_id,
+                    question=payload.question,
+                    mode=payload.mode,
+                    answer=answer,
+                    retrieved_chunk_ids=[c["chunk_id"] for c in citations if isinstance(c, dict) and "chunk_id" in c],
+                    scores=[c["score"] for c in citations if isinstance(c, dict) and "score" in c],
+                    latency_ms=1.0,
+                    prompt_tokens=0,
+                    completion_tokens=0,
+                    provider="cache",
+                    cache_hit=True,
+                )
+                latency_ms, cache_hit = 1.0, True
+            else:
+                result = None
+                for event in stream_rag_answer(
+                    db=db,
+                    question=payload.question,
+                    org_id=org_id,
+                    user_id=user_id,
+                    is_admin=is_admin,
+                    team_ids=team_ids,
+                    retrieval_mode=payload.retrieval_mode,
+                    history=history,
+                ):
+                    if event["type"] == "token":
+                        yield _sse(event)
+                    else:
+                        result = event["result"]
+
+                answer = result["answer"]
+                citations = result["citations"]
+                latency_ms, cache_hit = result["latency_ms"], False
+                if not has_history:
+                    set_cached_response(
+                        db=db,
+                        user_id=user_id,
+                        org_id=org_id,
+                        question=payload.question,
+                        answer=answer,
+                        citations=citations,
+                    )
+                log = _store_query_log(
+                    db,
+                    org_id=org_id,
+                    user_id=user_id,
+                    question=payload.question,
+                    mode=payload.mode,
+                    answer=answer,
+                    retrieved_chunk_ids=result.get("retrieved_chunk_ids", []),
+                    scores=result.get("scores", []),
+                    latency_ms=latency_ms,
+                    prompt_tokens=result.get("prompt_tokens", 0),
+                    completion_tokens=result.get("completion_tokens", 0),
+                    provider=result.get("provider", "groq"),
+                    cache_hit=False,
+                )
+
+            yield _sse(
+                {
+                    "type": "done",
+                    "answer": answer,
+                    "citations": citations,
+                    "latency_ms": latency_ms,
+                    "cache_hit": cache_hit,
+                    "query_log_id": log.id,
+                }
+            )
+        except LLMUnavailableError as exc:
+            yield _sse({"type": "error", "detail": LLM_FAILED_MESSAGE.format(detail=str(exc)[:200])})
+        except Exception:
+            logger.exception("Streaming query failed")
+            yield _sse({"type": "error", "detail": "Something went wrong while generating the answer. Please try again."})
+        finally:
+            db.close()
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
 
 

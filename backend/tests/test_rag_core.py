@@ -1,5 +1,5 @@
 import io
-from app.db.models import Organization, User, Document, Chunk
+from app.db.models import Organization, User
 from app.ingestion.pipeline import ingest_document
 from app.rag.answer import generate_rag_answer
 

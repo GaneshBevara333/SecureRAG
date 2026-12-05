@@ -1,9 +1,11 @@
-import os
+import logging
 from typing import Optional, Any
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import BaseMessage, AIMessage
 from langchain_core.outputs import ChatResult, ChatGeneration
 from app.config import get_settings
+
+logger = logging.getLogger(__name__)
 
 
 class StubChatModel(BaseChatModel):
@@ -102,7 +104,7 @@ def get_llm(primary_override: Any = None, fallback_override: Any = None):
                 temperature=0.0,
             )
         except Exception:
-            pass
+            logger.exception("GROQ_API_KEY is set but the Groq client could not be created")
 
     if settings.GEMINI_API_KEY:
         try:
@@ -113,7 +115,7 @@ def get_llm(primary_override: Any = None, fallback_override: Any = None):
                 temperature=0.0,
             )
         except Exception:
-            pass
+            logger.exception("GEMINI_API_KEY is set but the Gemini client could not be created")
 
     if primary_model and fallback_model:
         return primary_model.with_fallbacks([fallback_model])
@@ -122,4 +124,5 @@ def get_llm(primary_override: Any = None, fallback_override: Any = None):
     elif fallback_model:
         return fallback_model
     else:
+        logger.warning("No working LLM provider configured; using StubChatModel (answers are placeholders)")
         return StubChatModel()

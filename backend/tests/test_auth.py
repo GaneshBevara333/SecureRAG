@@ -1,5 +1,4 @@
 from datetime import timedelta
-import pytest
 from app.auth.jwt import create_access_token
 
 

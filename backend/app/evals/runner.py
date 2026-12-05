@@ -1,11 +1,8 @@
-import time
 from typing import Dict, Any, List, Optional
 from sqlalchemy.orm import Session
 from fastapi import HTTPException, status
 from app.db.models import EvalCase, EvalRun, EvalResult
 from app.rag.answer import generate_rag_answer
-from app.retrieval.search import retrieve_chunks
-from app.llm.prompts import format_context
 from app.evals.metrics import compute_rank, compute_hit_at_k, compute_mrr, compute_latency_percentiles
 from app.evals.judge import judge_service
 

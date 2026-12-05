@@ -15,7 +15,7 @@ export default defineConfig({
       '/query': 'http://127.0.0.1:8000',
       '/feedback': 'http://127.0.0.1:8000',
       '/evals': 'http://127.0.0.1:8000',
-      '/api_keys': 'http://127.0.0.1:8000',
+      '/api-keys': 'http://127.0.0.1:8000',
       '/admin': 'http://127.0.0.1:8000',
       '/health': 'http://127.0.0.1:8000',
     },

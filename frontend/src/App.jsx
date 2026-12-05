@@ -4,7 +4,6 @@ import Navbar from './components/Navbar';
 import AuthPage from './pages/AuthPage';
 import DocumentsPage from './pages/DocumentsPage';
 import ChatPage from './pages/ChatPage';
-import MetricsPage from './pages/MetricsPage';
 import AdminPage from './pages/AdminPage';
 
 export default function App() {
@@ -27,6 +26,9 @@ export default function App() {
   };
 
   const handleLogout = () => {
+    if (currentUser?.id) {
+      try { localStorage.removeItem(`securerag_chat_${currentUser.id}`); } catch { /* ignore */ }
+    }
     setToken(null);
     setUser(null);
     setCurrentUser(null);
@@ -51,9 +53,11 @@ export default function App() {
       />
 
       <main className="flex-1">
-        {activeTab === 'chat' && <ChatPage user={currentUser} />}
+        {/* Chat stays mounted (just hidden) so switching tabs doesn't wipe the conversation */}
+        <div className={activeTab === 'chat' ? '' : 'hidden'}>
+          <ChatPage user={currentUser} />
+        </div>
         {activeTab === 'documents' && <DocumentsPage user={currentUser} />}
-        {activeTab === 'metrics' && <MetricsPage user={currentUser} />}
         {activeTab === 'admin' && currentUser?.role === 'admin' && <AdminPage user={currentUser} />}
       </main>
     </div>

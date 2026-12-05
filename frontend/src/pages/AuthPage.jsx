@@ -55,9 +55,6 @@ export default function AuthPage({ onAuthSuccess }) {
             <Shield className="h-8 w-8 text-white" />
           </div>
           <h1 className="text-2xl font-bold tracking-tight">SecureRAG</h1>
-          <p className="text-indigo-100 text-sm mt-1">
-            Multi-tenant RAG platform with retrieval-time access control
-          </p>
         </div>
 
         {/* Toggle Mode */}
@@ -161,10 +158,6 @@ export default function AuthPage({ onAuthSuccess }) {
               </>
             )}
           </button>
-
-          <p className="text-center text-xs text-gray-500 pt-2">
-            Retrieval-time ACLs & security boundaries enforced per tenant.
-          </p>
         </form>
       </div>
     </div>
