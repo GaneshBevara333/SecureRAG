@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from app.db.session import get_db
 from app.db.models import QueryLog
 from app.rag.answer import generate_rag_answer, stream_rag_answer, LLMUnavailableError
+from app.rag.compare import CompareDocumentsError, load_accessible_documents, stream_comparison
 from app.auth.deps import get_current_user_or_api_key, CurrentUser
 from app.auth.rate_limit import rate_limiter
 from app.llm.cache import get_cached_response, set_cached_response
@@ -26,6 +27,12 @@ LLM_FAILED_MESSAGE = (
 class ChatTurn(BaseModel):
     role: Literal["user", "assistant"]
     content: str = Field(..., max_length=8000)
+
+
+class CompareRequest(BaseModel):
+    question: str = Field(..., min_length=1, max_length=4000, description="What to compare, e.g. 'leave policy'")
+    document_ids: List[str] = Field(..., min_length=2, max_length=3, description="2 to 3 documents to compare")
+    retrieval_mode: str = Field("hybrid+rerank", description="'dense', 'hybrid', or 'hybrid+rerank'")
 
 
 class QueryRequest(BaseModel):
@@ -319,6 +326,101 @@ def run_query_stream(
         except Exception:
             logger.exception("Streaming query failed")
             yield _sse({"type": "error", "detail": "Something went wrong while generating the answer. Please try again."})
+        finally:
+            db.close()
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@router.post("/compare/stream")
+def run_comparison_stream(
+    payload: CompareRequest,
+    current_user: CurrentUser = Depends(get_current_user_or_api_key),
+    db: Session = Depends(get_db),
+):
+    """
+    Compare 2 to 3 documents on a question. Each document is searched separately, so every
+    document is represented in the answer. Streams Server-Sent Events like /query/stream.
+    Access control is enforced twice: all chosen documents must be visible to the user, and the
+    search itself is permission-filtered inside SQL.
+    """
+    rate_limiter.check(current_user.id)
+
+    user_id = current_user.id
+    org_id = current_user.org_id
+    is_admin = current_user.role == "admin"
+    team_ids = list(current_user.team_ids or [])
+
+    try:
+        documents = load_accessible_documents(
+            db,
+            document_ids=payload.document_ids,
+            org_id=org_id,
+            user_id=user_id,
+            is_admin=is_admin,
+            team_ids=team_ids,
+        )
+    except CompareDocumentsError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    except LookupError:
+        # same answer whether a document is missing or just not yours
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="One or more documents were not found.")
+
+    compared = [{"id": d.id, "filename": d.filename} for d in documents]
+
+    def event_stream():
+        try:
+            result = None
+            for event in stream_comparison(
+                db=db,
+                question=payload.question,
+                documents=documents,
+                org_id=org_id,
+                user_id=user_id,
+                is_admin=is_admin,
+                team_ids=team_ids,
+                retrieval_mode=payload.retrieval_mode,
+            ):
+                if event["type"] == "token":
+                    yield _sse(event)
+                else:
+                    result = event["result"]
+
+            log = _store_query_log(
+                db,
+                org_id=org_id,
+                user_id=user_id,
+                question=payload.question,
+                mode="compare",
+                answer=result["answer"],
+                retrieved_chunk_ids=result.get("retrieved_chunk_ids", []),
+                scores=result.get("scores", []),
+                latency_ms=result["latency_ms"],
+                prompt_tokens=result.get("prompt_tokens", 0),
+                completion_tokens=result.get("completion_tokens", 0),
+                provider=result.get("provider", "groq"),
+                cache_hit=False,
+            )
+            yield _sse(
+                {
+                    "type": "done",
+                    "answer": result["answer"],
+                    "citations": result["citations"],
+                    "latency_ms": result["latency_ms"],
+                    "cache_hit": False,
+                    "query_log_id": log.id,
+                    "compared_documents": compared,
+                }
+            )
+        except LLMUnavailableError as exc:
+            yield _sse({"type": "error", "detail": LLM_FAILED_MESSAGE.format(detail=str(exc)[:200])})
+        except Exception:
+            logger.exception("Streaming comparison failed")
+            yield _sse({"type": "error", "detail": "Something went wrong while comparing. Please try again."})
         finally:
             db.close()
 

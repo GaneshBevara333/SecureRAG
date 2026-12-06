@@ -77,12 +77,13 @@ async function request(endpoint, options = {}) {
     await raiseForStatus(res, endpoint);
   }
 
+  if (res.status === 204) return null; // successful delete: no body
   return res.json();
 }
 
 // Streams an answer from POST /query/stream (Server-Sent Events).
 // Calls onToken(text) for every piece of the answer and resolves with the final "done" event.
-async function streamQuery(data, onToken) {
+async function streamSSE(endpoint, data, onToken) {
   const headers = { 'Content-Type': 'application/json' };
   const token = getToken();
   if (token) {
@@ -91,7 +92,7 @@ async function streamQuery(data, onToken) {
 
   let res;
   try {
-    res = await fetch(`${API_BASE}/query/stream`, {
+    res = await fetch(`${API_BASE}${endpoint}`, {
       method: 'POST',
       headers,
       body: JSON.stringify(data),
@@ -101,7 +102,7 @@ async function streamQuery(data, onToken) {
   }
 
   if (!res.ok) {
-    await raiseForStatus(res, '/query/stream');
+    await raiseForStatus(res, endpoint);
   }
 
   const reader = res.body.getReader();
@@ -135,6 +136,9 @@ async function streamQuery(data, onToken) {
   return doneEvent;
 }
 
+const streamQuery = (data, onToken) => streamSSE('/query/stream', data, onToken);
+const streamCompare = (data, onToken) => streamSSE('/query/compare/stream', data, onToken);
+
 export const api = {
   // Auth
   register: (data) => request('/auth/register', { method: 'POST', body: JSON.stringify(data) }),
@@ -146,6 +150,7 @@ export const api = {
   listTeams: () => request('/teams'),
   listTeamMembers: (teamId) => request(`/teams/${teamId}/members`),
   createTeam: (data) => request('/teams', { method: 'POST', body: JSON.stringify(data) }),
+  removeMember: (userId) => request(`/orgs/members/${userId}`, { method: 'DELETE' }),
   addTeamMember: (teamId, userId) => request(`/teams/${teamId}/members`, { method: 'POST', body: JSON.stringify({ user_id: userId }) }),
 
   // Documents
@@ -155,6 +160,7 @@ export const api = {
 
   // Query & Chat
   streamQuery,
+  streamCompare,
   runQuery: (data) => request('/query', { method: 'POST', body: JSON.stringify(data) }),
   submitFeedback: (data) => request('/feedback', { method: 'POST', body: JSON.stringify(data) }),
 
@@ -163,6 +169,8 @@ export const api = {
   getEvalRunDetail: (runId) => request(`/evals/runs/${runId}`),
   runEval: (data) => request('/evals/run', { method: 'POST', body: JSON.stringify(data) }),
   listEvalCases: () => request('/evals/cases'),
+  deleteEvalCase: (caseId) => request(`/evals/cases/${caseId}`, { method: 'DELETE' }),
+  listNegativeFeedback: () => request('/evals/negative-feedback'),
   createEvalCase: (data) => request('/evals/cases', { method: 'POST', body: JSON.stringify(data) }),
   promoteFeedback: (data) => request('/evals/promote-feedback', { method: 'POST', body: JSON.stringify(data) }),
 

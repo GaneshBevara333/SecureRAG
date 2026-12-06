@@ -188,25 +188,12 @@ def generate_rag_answer(
     return _finish(prep, answer_text, response, llm)
 
 
-def stream_rag_answer(
-    db: Session,
-    question: str,
-    org_id: Optional[str] = None,
-    user_id: Optional[str] = None,
-    is_admin: bool = False,
-    team_ids: Optional[List[str]] = None,
-    retrieval_mode: str = "hybrid+rerank",
-    top_k: Optional[int] = None,
-    history: Optional[List[Dict[str, Any]]] = None,
-) -> Iterator[Dict[str, Any]]:
-    """Same pipeline as generate_rag_answer, but yields the answer piece by piece.
+def stream_prepared_answer(prep: PreparedAnswer) -> Iterator[Dict[str, Any]]:
+    """Stream the LLM's answer for an already prepared prompt.
 
     Yields {"type": "token", "text": ...} for each piece, then one final
     {"type": "result", "result": {...}} with citations, latency and token counts.
     """
-    prep = prepare_answer(
-        db, question, org_id, user_id, is_admin, team_ids, retrieval_mode, top_k, history
-    )
     if not prep.chunks:
         yield {"type": "token", "text": NOT_FOUND_TEXT}
         yield {"type": "result", "result": _not_found_result(prep)}
@@ -234,3 +221,21 @@ def stream_rag_answer(
     if not answer_text.strip():
         raise LLMUnavailableError("The model returned an empty answer")
     yield {"type": "result", "result": _finish(prep, answer_text, merged, llm)}
+
+
+def stream_rag_answer(
+    db: Session,
+    question: str,
+    org_id: Optional[str] = None,
+    user_id: Optional[str] = None,
+    is_admin: bool = False,
+    team_ids: Optional[List[str]] = None,
+    retrieval_mode: str = "hybrid+rerank",
+    top_k: Optional[int] = None,
+    history: Optional[List[Dict[str, Any]]] = None,
+) -> Iterator[Dict[str, Any]]:
+    """Same pipeline as generate_rag_answer, but yields the answer piece by piece."""
+    prep = prepare_answer(
+        db, question, org_id, user_id, is_admin, team_ids, retrieval_mode, top_k, history
+    )
+    yield from stream_prepared_answer(prep)

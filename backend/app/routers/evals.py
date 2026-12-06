@@ -35,6 +35,15 @@ class EvalCaseResponse(BaseModel):
     created_at: datetime
 
 
+class NegativeFeedbackItem(BaseModel):
+    query_log_id: str
+    question: str
+    answer: str
+    comment: Optional[str] = None
+    created_at: datetime
+    already_promoted: bool
+
+
 class EvalRunRequest(BaseModel):
     label: str
     config: Dict[str, Any] = Field(default_factory=dict)
@@ -204,6 +213,57 @@ def list_eval_cases(
         )
         for c in cases
     ]
+
+
+@router.get("/negative-feedback", response_model=List[NegativeFeedbackItem])
+def list_negative_feedback(
+    current_user: CurrentUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """Admin-only: newest thumbs-down answers in the org, ready to be promoted into eval cases."""
+    rows = (
+        db.query(Feedback, QueryLog)
+        .join(QueryLog, Feedback.query_log_id == QueryLog.id)
+        .filter(QueryLog.org_id == current_user.org_id, Feedback.rating == -1)
+        .order_by(Feedback.created_at.desc())
+        .limit(50)
+        .all()
+    )
+    promoted_questions = {
+        q
+        for (q,) in db.query(EvalCase.question)
+        .filter(EvalCase.org_id == current_user.org_id, EvalCase.source == "feedback")
+        .all()
+    }
+    return [
+        NegativeFeedbackItem(
+            query_log_id=log.id,
+            question=log.question,
+            answer=log.answer,
+            comment=fb.comment,
+            created_at=fb.created_at,
+            already_promoted=log.question in promoted_questions,
+        )
+        for fb, log in rows
+    ]
+
+
+@router.delete("/cases/{case_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_eval_case(
+    case_id: str,
+    current_user: CurrentUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """Admin-only: remove one eval case from the organization's test set."""
+    case = (
+        db.query(EvalCase)
+        .filter(EvalCase.id == case_id, EvalCase.org_id == current_user.org_id)
+        .first()
+    )
+    if not case:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Eval case not found")
+    db.delete(case)
+    db.commit()
 
 
 @router.post("/run", response_model=EvalRunResponse, status_code=status.HTTP_201_CREATED)

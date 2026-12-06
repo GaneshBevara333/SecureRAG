@@ -30,7 +30,7 @@ flowchart TD
 
     subgraph APIGateway["FastAPI Backend"]
         Auth["Auth & Security Engine<br/>• JWT Access Token Validation<br/>• SHA-256 Hashed API Key Auth<br/>• Per-User Token Bucket Rate Limiter"]
-        DocRouter["Documents Router<br/>• Multipart Upload (PDF/TXT/MD)<br/>• Recursive Character Splitter<br/>• Corpus Version Bump"]
+        DocRouter["Documents Router<br/>• Multipart Upload (PDF/DOCX/PPTX/Images+OCR/TXT/MD)<br/>• Recursive Character Splitter<br/>• Corpus Version Bump"]
         QueryRouter["Query & Answer Engine<br/>• Response Cache Lookup<br/>• Grounded Answer Generator<br/>• Query Logger & Token Tracker"]
         EvalRouter["Evals & Admin Engine<br/>• Eval Runner (Hit@k, MRR)<br/>• Faithfulness LLM Judge<br/>• Usage Aggregation"]
     end
@@ -45,7 +45,7 @@ flowchart TD
     end
 
     subgraph LLMProviders["Inference & Fallback"]
-        Groq["Groq (Primary LLM)<br/>llama-3.3-70b-versatile"]
+        Groq["Groq (Primary LLM)<br/>openai/gpt-oss-120b"]
         Gemini["Gemini Flash (Fallback LLM)<br/>Triggered on 429 / Timeouts"]
         ResponseCache[("Response Cache<br/>sha256(user_id + q + corpus_v)")]
     end
@@ -128,9 +128,9 @@ DATABASE_URL=postgresql+psycopg://user:password@localhost:5432/securerag
 JWT_SECRET=your-secure-random-secret
 JWT_EXPIRE_MINUTES=60
 GROQ_API_KEY=your_groq_api_key
-GROQ_MODEL=llama-3.3-70b-versatile
+GROQ_MODEL=openai/gpt-oss-120b
 GEMINI_API_KEY=your_gemini_api_key
-GEMINI_MODEL=gemini-1.5-flash
+GEMINI_MODEL=gemini-3.5-flash
 EMBED_MODEL=BAAI/bge-small-en-v1.5
 RERANK_MODEL=cross-encoder/ms-marco-MiniLM-L-6-v2
 RATE_LIMIT_PER_MIN=20
@@ -192,9 +192,9 @@ SecureRAG is architected to run completely on **free tiers** across modern cloud
    | `JWT_SECRET` | 32+ character random secret string |
    | `JWT_EXPIRE_MINUTES` | `60` |
    | `GROQ_API_KEY` | Your Groq API key |
-   | `GROQ_MODEL` | `llama-3.3-70b-versatile` |
+   | `GROQ_MODEL` | `openai/gpt-oss-120b` |
    | `GEMINI_API_KEY` | Your Google AI Studio Gemini API key |
-   | `GEMINI_MODEL` | `gemini-1.5-flash` |
+   | `GEMINI_MODEL` | `gemini-3.5-flash` |
    | `EMBED_MODEL` | `BAAI/bge-small-en-v1.5` |
    | `RERANK_MODEL` | `cross-encoder/ms-marco-MiniLM-L-6-v2` |
    | `RATE_LIMIT_PER_MIN` | `20` |

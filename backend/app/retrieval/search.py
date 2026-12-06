@@ -58,6 +58,7 @@ def dense_search(
     is_admin: bool = False,
     team_ids: Optional[List[str]] = None,
     top_k: Optional[int] = None,
+    document_ids: Optional[List[str]] = None,
 ) -> List[SearchResult]:
     """
     Execute dense vector search against chunks in database.
@@ -87,6 +88,10 @@ def dense_search(
             params["org_id"] = org_id
         else:
             acl_where = "1=1"
+
+        if document_ids:
+            acl_where = f"({acl_where}) AND d.id = ANY(:doc_ids)"
+            params["doc_ids"] = list(document_ids)
 
         stmt = f"""
         SELECT c.id, c.document_id, c.text, c.chunk_index, c.page, d.filename,
@@ -130,6 +135,9 @@ def dense_search(
         elif org_id:
             query_db = query_db.filter(Chunk.org_id == org_id)
 
+        if document_ids:
+            query_db = query_db.filter(Chunk.document_id.in_(document_ids))
+
         rows = query_db.all()
         scored_results: List[Tuple[SearchResult, float]] = []
 
@@ -161,6 +169,7 @@ def sparse_search(
     is_admin: bool = False,
     team_ids: Optional[List[str]] = None,
     top_k: Optional[int] = None,
+    document_ids: Optional[List[str]] = None,
 ) -> List[SearchResult]:
     """
     Execute sparse full-text search against chunks in database.
@@ -188,6 +197,10 @@ def sparse_search(
             params["org_id"] = org_id
         else:
             acl_where = "1=1"
+
+        if document_ids:
+            acl_where = f"({acl_where}) AND d.id = ANY(:doc_ids)"
+            params["doc_ids"] = list(document_ids)
 
         stmt = f"""
         SELECT c.id, c.document_id, c.text, c.chunk_index, c.page, d.filename,
@@ -230,6 +243,9 @@ def sparse_search(
             )
         elif org_id:
             query_db = query_db.filter(Chunk.org_id == org_id)
+
+        if document_ids:
+            query_db = query_db.filter(Chunk.document_id.in_(document_ids))
 
         rows = query_db.all()
         q_tokens = set(query.lower().split())
@@ -297,6 +313,7 @@ def hybrid_search(
     is_admin: bool = False,
     team_ids: Optional[List[str]] = None,
     top_k: Optional[int] = None,
+    document_ids: Optional[List[str]] = None,
 ) -> List[SearchResult]:
     """Execute dense and sparse search and fuse results with RRF (k=60)."""
     settings = get_settings()
@@ -309,6 +326,7 @@ def hybrid_search(
         user_id=user_id,
         is_admin=is_admin,
         team_ids=team_ids,
+        document_ids=document_ids,
         top_k=candidate_k,
     )
     sparse_candidates = sparse_search(
@@ -318,6 +336,7 @@ def hybrid_search(
         user_id=user_id,
         is_admin=is_admin,
         team_ids=team_ids,
+        document_ids=document_ids,
         top_k=candidate_k,
     )
 
@@ -335,6 +354,7 @@ def retrieve_chunks(
     team_ids: Optional[List[str]] = None,
     retrieval_mode: str = "hybrid+rerank",
     top_k: Optional[int] = None,
+    document_ids: Optional[List[str]] = None,
 ) -> List[SearchResult]:
     """
     Configurable multi-mode retrieval pipeline:
@@ -354,6 +374,7 @@ def retrieve_chunks(
             user_id=user_id,
             is_admin=is_admin,
             team_ids=team_ids,
+            document_ids=document_ids,
             top_k=k_final,
         )
 
@@ -365,6 +386,7 @@ def retrieve_chunks(
             user_id=user_id,
             is_admin=is_admin,
             team_ids=team_ids,
+            document_ids=document_ids,
             top_k=k_final,
         )
 
@@ -379,6 +401,7 @@ def retrieve_chunks(
             user_id=user_id,
             is_admin=is_admin,
             team_ids=team_ids,
+            document_ids=document_ids,
             top_k=settings.TOP_K_CANDIDATES,
         )
         # If hybrid returned candidates, rerank them
@@ -391,6 +414,7 @@ def retrieve_chunks(
                 user_id=user_id,
                 is_admin=is_admin,
                 team_ids=team_ids,
+                document_ids=document_ids,
                 top_k=settings.TOP_K_CANDIDATES,
             )
 
@@ -410,6 +434,7 @@ def retrieve_chunks(
             user_id=user_id,
             is_admin=is_admin,
             team_ids=team_ids,
+            document_ids=document_ids,
             retrieval_mode="hybrid+rerank",
             top_k=k_final,
         )

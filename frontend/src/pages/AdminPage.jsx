@@ -16,8 +16,10 @@ import {
   RefreshCw,
 } from 'lucide-react';
 
-export default function AdminPage() {
+export default function AdminPage({ user }) {
   const [activeSubTab, setActiveSubTab] = useState('members');
+  const [memberToRemove, setMemberToRemove] = useState(null); // member awaiting confirmation
+  const [removing, setRemoving] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
@@ -85,6 +87,25 @@ export default function AdminPage() {
       setMembers(updated);
     } catch (err) {
       setError(err.message || 'Failed to add member');
+    }
+  };
+
+  const handleRemoveMember = async () => {
+    if (!memberToRemove) return;
+    setRemoving(true);
+    setError('');
+    setSuccess('');
+    try {
+      await api.removeMember(memberToRemove.id);
+      setSuccess(`Member ${memberToRemove.email} was removed.`);
+      setMemberToRemove(null);
+      const updated = await api.listMembers();
+      setMembers(updated);
+    } catch (err) {
+      setError(err.message || 'Failed to remove member');
+      setMemberToRemove(null);
+    } finally {
+      setRemoving(false);
     }
   };
 
@@ -285,6 +306,7 @@ export default function AdminPage() {
                     <th className="px-6 py-3">Email</th>
                     <th className="px-6 py-3">Role</th>
                     <th className="px-6 py-3">User ID</th>
+                    <th className="px-6 py-3 text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-gray-200">
@@ -303,6 +325,20 @@ export default function AdminPage() {
                         </span>
                       </td>
                       <td className="px-6 py-4 font-mono text-xs text-gray-400">{m.id}</td>
+                      <td className="px-6 py-4 text-right">
+                        {m.id === user?.id ? (
+                          <span className="text-xs text-gray-400">You</span>
+                        ) : (
+                          <button
+                            onClick={() => setMemberToRemove(m)}
+                            title="Remove member"
+                            className="inline-flex items-center space-x-1 text-xs font-medium text-red-600 hover:text-red-800"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            <span>Remove</span>
+                          </button>
+                        )}
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -609,6 +645,52 @@ export default function AdminPage() {
               <p className="text-sm">No usage data logged yet</p>
             </div>
           )}
+        </div>
+      )}
+
+      {/* Remove-member confirmation */}
+      {memberToRemove && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-4"
+          onClick={() => !removing && setMemberToRemove(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            className="bg-white rounded-2xl shadow-xl border border-gray-200 w-full max-w-md p-6"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center space-x-3 mb-3">
+              <div className="h-10 w-10 rounded-full bg-red-50 flex items-center justify-center text-red-600">
+                <Trash2 className="h-5 w-5" />
+              </div>
+              <h2 className="text-lg font-bold text-gray-900">Remove member?</h2>
+            </div>
+            <p className="text-sm text-gray-600 mb-2">
+              <span className="font-semibold">{memberToRemove.email}</span> will lose access right away.
+            </p>
+            <p className="text-sm text-red-600 mb-5">
+              This also permanently deletes everything they own: their uploaded documents, API keys and chat history.
+              This cannot be undone.
+            </p>
+            <div className="flex justify-end space-x-2">
+              <button
+                autoFocus
+                disabled={removing}
+                onClick={() => setMemberToRemove(null)}
+                className="px-4 py-2 text-sm font-medium text-gray-700 bg-gray-100 rounded-lg hover:bg-gray-200"
+              >
+                Cancel
+              </button>
+              <button
+                disabled={removing}
+                onClick={handleRemoveMember}
+                className="px-4 py-2 text-sm font-medium text-white bg-red-600 rounded-lg hover:bg-red-700 disabled:opacity-50"
+              >
+                {removing ? 'Removing...' : 'Remove member'}
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

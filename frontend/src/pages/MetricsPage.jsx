@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { api } from '../api';
+import EvalCasesPanel from '../components/EvalCasesPanel';
 import {
   BarChart,
   Bar,
@@ -20,6 +21,7 @@ export default function MetricsPage({ user }) {
   const [running, setRunning] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
+  const [caseCount, setCaseCount] = useState(null); // number of test cases (null until loaded)
 
   // Form state to trigger run
   const [runLabel, setRunLabel] = useState('');
@@ -128,6 +130,9 @@ export default function MetricsPage({ user }) {
         </div>
       )}
 
+      {/* Test cases: the questions Run Eval measures (Admin Only) */}
+      {isAdmin && <EvalCasesPanel onCountChange={setCaseCount} />}
+
       {/* Run Eval Trigger (Admin Only) */}
       {isAdmin && (
         <div className="bg-white rounded-2xl shadow-sm border border-gray-200 p-6">
@@ -135,6 +140,11 @@ export default function MetricsPage({ user }) {
             <Play className="h-4 w-4 text-indigo-600" />
             <span>Launch Evaluation Suite</span>
           </h2>
+          {caseCount === 0 && (
+            <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg p-3 mb-3">
+              Add at least one test case above before running an evaluation.
+            </p>
+          )}
           <form onSubmit={handleRunEval} className="flex flex-col sm:flex-row gap-3 items-end">
             <div className="flex-1 w-full">
               <label className="block text-xs font-semibold uppercase text-gray-600 mb-1">
@@ -167,7 +177,7 @@ export default function MetricsPage({ user }) {
 
             <button
               type="submit"
-              disabled={running}
+              disabled={running || caseCount === 0}
               className="w-full sm:w-auto px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-sm font-medium transition-colors disabled:opacity-50 flex items-center justify-center space-x-2 shadow-sm"
             >
               {running ? (

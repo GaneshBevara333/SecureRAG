@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import MarkdownMessage from '../components/MarkdownMessage';
 import { api } from '../api';
-import { Send, ThumbsUp, ThumbsDown, Zap, Clock, CheckCircle2, AlertCircle, Bot, User, Loader2, Sparkles, SlidersHorizontal, Trash2 } from 'lucide-react';
+import { Send, ThumbsUp, ThumbsDown, Zap, Clock, CheckCircle2, AlertCircle, Bot, User, Loader2, Sparkles, SlidersHorizontal, Trash2, GitCompare } from 'lucide-react';
 
 // Friendly names for the three retrieval modes (the values sent to the backend stay the same)
 const SEARCH_MODE_LABELS = {
@@ -48,6 +48,42 @@ export default function ChatPage({ user }) {
   }, [messages, storageKey]);
 
   const [inputQuery, setInputQuery] = useState('');
+
+  // Document comparison mode: pick 2 to 3 documents and compare them on a question
+  const MAX_COMPARE_DOCS = 3;
+  const [compareMode, setCompareMode] = useState(false);
+  const [documents, setDocuments] = useState([]);
+  const [docsLoading, setDocsLoading] = useState(false);
+  const [selectedDocIds, setSelectedDocIds] = useState([]);
+
+  useEffect(() => {
+    if (!compareMode) return;
+    let cancelled = false;
+    setDocsLoading(true);
+    api
+      .listDocuments()
+      .then((list) => {
+        if (cancelled) return;
+        const ready = list.filter((d) => d.status === 'processed');
+        setDocuments(ready);
+        // forget selections for documents that no longer exist
+        setSelectedDocIds((prev) => prev.filter((id) => ready.some((d) => d.id === id)));
+      })
+      .catch((err) => !cancelled && setError(err.message || 'Failed to load documents'))
+      .finally(() => !cancelled && setDocsLoading(false));
+    return () => {
+      cancelled = true;
+    };
+  }, [compareMode]);
+
+  const toggleDoc = (id) => {
+    setSelectedDocIds((prev) => {
+      if (prev.includes(id)) return prev.filter((x) => x !== id);
+      return prev.length >= MAX_COMPARE_DOCS ? prev : [...prev, id];
+    });
+  };
+  const docLabel = (d) => d.title || d.filename;
+  const canSend = compareMode ? selectedDocIds.length >= 2 : true;
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
@@ -59,6 +95,11 @@ export default function ChatPage({ user }) {
   const handleSend = async (e) => {
     e.preventDefault();
     if (!inputQuery.trim() || loading) return;
+
+    if (compareMode && selectedDocIds.length < 2) {
+      setError('Pick at least 2 documents to compare.');
+      return;
+    }
 
     const userQuestion = inputQuery.trim();
     setInputQuery('');
@@ -78,6 +119,10 @@ export default function ChatPage({ user }) {
       text: userQuestion,
       timestamp: stamp,
     };
+    const comparing = compareMode;
+    const compareDocs = comparing
+      ? selectedDocIds.map((id) => documents.find((d) => d.id === id)).filter(Boolean).map((d) => ({ id: d.id, filename: docLabel(d) }))
+      : null;
     const asstId = `asst_${Date.now()}`;
     const asstMsg = {
       id: asstId,
@@ -88,6 +133,7 @@ export default function ChatPage({ user }) {
       latencyMs: 0,
       cacheHit: false,
       retrievalMode,
+      compareDocs,
       feedback: null, // null | 1 | -1
       timestamp: stamp,
     };
@@ -105,17 +151,13 @@ export default function ChatPage({ user }) {
     };
 
     try {
-      const res = await api.streamQuery(
-        {
-          question: userQuestion,
-          retrieval_mode: retrievalMode,
-          history,
-        },
-        (token) => {
-          received += token;
-          if (!flushTimer) flushTimer = setTimeout(flush, 40);
-        }
-      );
+      const payload = comparing
+        ? { question: userQuestion, retrieval_mode: retrievalMode, document_ids: selectedDocIds }
+        : { question: userQuestion, retrieval_mode: retrievalMode, history };
+      const res = await (comparing ? api.streamCompare : api.streamQuery)(payload, (token) => {
+        received += token;
+        if (!flushTimer) flushTimer = setTimeout(flush, 40);
+      });
 
       if (flushTimer) clearTimeout(flushTimer);
       setMessages((prev) =>
@@ -129,6 +171,7 @@ export default function ChatPage({ user }) {
                 latencyMs: res.latency_ms,
                 cacheHit: res.cache_hit,
                 queryLogId: res.query_log_id,
+                compareDocs: res.compared_documents || m.compareDocs,
               }
             : m
         )
@@ -207,6 +250,21 @@ export default function ChatPage({ user }) {
             </button>
           )}
 
+          {/* Compare documents toggle */}
+          <button
+            type="button"
+            onClick={() => setCompareMode((v) => !v)}
+            title="Compare 2 to 3 documents"
+            className={`flex items-center space-x-1.5 text-xs font-medium px-2.5 py-1 rounded-lg border transition-colors ${
+              compareMode
+                ? 'bg-teal-50 text-teal-700 border-teal-300'
+                : 'bg-gray-50 text-gray-600 border-gray-200 hover:bg-gray-100'
+            }`}
+          >
+            <GitCompare className="h-3.5 w-3.5" />
+            <span>Compare documents</span>
+          </button>
+
           {/* Retrieval Mode: dense, hybrid, hybrid+rerank */}
           <div className="flex items-center space-x-1.5 bg-gray-50 border border-gray-200 px-2.5 py-1 rounded-lg">
             <SlidersHorizontal className="h-3.5 w-3.5 text-gray-500" />
@@ -222,6 +280,43 @@ export default function ChatPage({ user }) {
           </div>
         </div>
       </div>
+
+      {/* Document picker (compare mode) */}
+      {compareMode && (
+        <div className="bg-teal-50/60 border border-teal-200 rounded-2xl p-4 mb-4">
+          <p className="text-xs font-semibold text-teal-800 mb-2">
+            Pick 2 to {MAX_COMPARE_DOCS} documents to compare ({selectedDocIds.length} selected)
+          </p>
+          {docsLoading ? (
+            <p className="text-xs text-gray-500">Loading your documents...</p>
+          ) : documents.length < 2 ? (
+            <p className="text-xs text-gray-600">Upload at least two documents on the Documents page to compare them.</p>
+          ) : (
+            <div className="flex flex-wrap gap-2">
+              {documents.map((d) => {
+                const selected = selectedDocIds.includes(d.id);
+                const locked = !selected && selectedDocIds.length >= MAX_COMPARE_DOCS;
+                return (
+                  <button
+                    key={d.id}
+                    type="button"
+                    disabled={locked || loading}
+                    onClick={() => toggleDoc(d.id)}
+                    className={`text-xs px-3 py-1.5 rounded-full border transition-colors disabled:opacity-40 ${
+                      selected
+                        ? 'bg-teal-600 text-white border-teal-600'
+                        : 'bg-white text-gray-700 border-gray-300 hover:border-teal-400'
+                    }`}
+                  >
+                    {selected ? `${selectedDocIds.indexOf(d.id) + 1}. ` : ''}
+                    {docLabel(d)}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Messages Scroll Area */}
       <div
@@ -296,6 +391,17 @@ export default function ChatPage({ user }) {
                     ) : (
                       <span className="inline-flex items-center space-x-1 px-2 py-0.5 rounded-md text-[11px] font-medium bg-blue-50 text-blue-700 border border-blue-200">
                         <span>Live Retrieval</span>
+                      </span>
+                    )}
+
+                    {/* Comparison Badge */}
+                    {msg.compareDocs && msg.compareDocs.length > 0 && (
+                      <span
+                        title={msg.compareDocs.map((d) => d.filename).join(' vs ')}
+                        className="inline-flex items-center space-x-1 px-2 py-0.5 rounded-md text-[11px] font-medium bg-teal-50 text-teal-700 border border-teal-200 max-w-[16rem]"
+                      >
+                        <GitCompare className="h-3 w-3 flex-shrink-0" />
+                        <span className="truncate">Compared: {msg.compareDocs.map((d) => d.filename).join(' vs ')}</span>
                       </span>
                     )}
 
@@ -379,13 +485,17 @@ export default function ChatPage({ user }) {
           type="text"
           value={inputQuery}
           onChange={(e) => setInputQuery(e.target.value)}
-          placeholder="Ask a question across permitted documents..."
+          placeholder={
+            compareMode
+              ? 'What should be compared? e.g. leave policy, pricing, requirements...'
+              : 'Ask a question across permitted documents...'
+          }
           disabled={loading}
           className="flex-1 px-4 py-3 bg-white text-sm border border-gray-300 rounded-xl shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500"
         />
         <button
           type="submit"
-          disabled={loading || !inputQuery.trim()}
+          disabled={loading || !inputQuery.trim() || !canSend}
           className="px-5 py-3 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-medium text-sm transition-colors disabled:opacity-50 flex items-center space-x-1.5 shadow-sm"
         >
           <Send className="h-4 w-4" />

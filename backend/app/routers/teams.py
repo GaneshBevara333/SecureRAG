@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session
 from app.db.session import get_db
 from app.db.models import Team, TeamMember, User
 from app.auth.deps import get_current_user, require_admin, CurrentUser
+from app.llm.cache import bump_corpus_version
 
 router = APIRouter(prefix="/teams", tags=["teams"])
 
@@ -110,6 +111,9 @@ def add_team_member(
     )
     db.add(membership)
     db.commit()
+    # Joining a team changes which documents this user may see, so earlier cached answers
+    # (for example "not found in your documents") are out of date.
+    bump_corpus_version(db, current_admin.org_id)
 
     return {"message": "User added to team successfully", "team_id": team_id, "user_id": payload.user_id}
 
