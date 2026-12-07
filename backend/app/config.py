@@ -8,7 +8,7 @@ class Settings(BaseSettings):
     DATABASE_URL: str = "postgresql+psycopg://user:pass@localhost:5432/securerag"
     JWT_SECRET: str = "change-me"
     JWT_EXPIRE_MINUTES: int = 60
-    MAX_UPLOAD_MB: int = 25
+    MAX_UPLOAD_MB: int = 35
     GROQ_API_KEY: str = ""
     GROQ_MODEL: str = "openai/gpt-oss-120b"
     GEMINI_API_KEY: str = ""
