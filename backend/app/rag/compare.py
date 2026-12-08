@@ -7,9 +7,9 @@ from sqlalchemy.orm import Session
 
 from app.db.models import Document
 from app.llm.prompts import COMPARE_SYSTEM_PROMPT, build_compare_prompt, format_context
-from app.rag.answer import PreparedAnswer, stream_prepared_answer
+from app.rag.answer import PreparedAnswer, release_db_connection, stream_prepared_answer
 from app.retrieval.acl import build_acl_condition
-from app.retrieval.search import SearchResult, retrieve_chunks
+from app.retrieval.search import SearchResult, collect_timings, retrieve_chunks
 
 MIN_COMPARE_DOCUMENTS = 2
 MAX_COMPARE_DOCUMENTS = 3
@@ -63,25 +63,30 @@ def prepare_comparison(
 
     all_chunks: List[SearchResult] = []
     blocks = []
-    for index, doc in enumerate(documents):
-        label = f"Document {chr(ord('A') + index)}"
-        chunks = retrieve_chunks(
-            db=db,
-            query=question,
-            org_id=org_id,
-            user_id=user_id,
-            is_admin=is_admin,
-            team_ids=team_ids,
-            retrieval_mode=retrieval_mode,
-            top_k=CHUNKS_PER_DOCUMENT,
-            document_ids=[doc.id],  # always combined with the access check inside the SQL
-        )
-        all_chunks.extend(chunks)
-        if chunks:
-            context = format_context(chunks)
-        else:
-            context = "(No relevant passages were found in this document for the request.)"
-        blocks.append((label, doc.filename, context))
+    with collect_timings() as stage_timings:
+        for index, doc in enumerate(documents):
+            label = f"Document {chr(ord('A') + index)}"
+            chunks = retrieve_chunks(
+                db=db,
+                query=question,
+                org_id=org_id,
+                user_id=user_id,
+                is_admin=is_admin,
+                team_ids=team_ids,
+                retrieval_mode=retrieval_mode,
+                top_k=CHUNKS_PER_DOCUMENT,
+                document_ids=[doc.id],  # always combined with the access check inside the SQL
+            )
+            all_chunks.extend(chunks)
+            if chunks:
+                context = format_context(chunks)
+            else:
+                context = "(No relevant passages were found in this document for the request.)"
+            blocks.append((label, doc.filename, context))
+
+    timings = dict(stage_timings)
+    timings["retrieval_ms"] = round((time.perf_counter() - start_time) * 1000.0, 1)
+    release_db_connection(db)  # retrieval is done; don't hold a connection while the LLM writes
 
     prompt_str = build_compare_prompt(question, blocks)
     messages = [
@@ -94,6 +99,7 @@ def prepare_comparison(
         messages=messages,
         prompt_str=prompt_str,
         start_time=start_time,
+        timings=timings,
     )
 
 

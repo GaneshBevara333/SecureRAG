@@ -1,3 +1,6 @@
+import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 import math
 from typing import List, Tuple, Optional, Dict
 from collections import defaultdict
@@ -7,6 +10,32 @@ from app.db.models import Chunk, Document
 from app.retrieval.embed import default_embedding_service
 from app.retrieval.acl import build_acl_sql, build_chunk_acl_condition
 from app.config import get_settings
+
+
+
+# ---- stage timing: wrap a retrieval call in `with collect_timings() as t:` to get per-stage milliseconds
+_timings_var: ContextVar[Optional[dict]] = ContextVar("retrieval_timings", default=None)
+
+
+@contextmanager
+def collect_timings():
+    timings: dict = {}
+    token = _timings_var.set(timings)
+    try:
+        yield timings
+    finally:
+        _timings_var.reset(token)
+
+
+@contextmanager
+def _timed(key: str):
+    timings = _timings_var.get()
+    start = time.perf_counter()
+    try:
+        yield
+    finally:
+        if timings is not None:
+            timings[key] = round(timings.get(key, 0.0) + (time.perf_counter() - start) * 1000.0, 1)
 
 
 def cosine_similarity(v1: List[float], v2: List[float]) -> float:
@@ -66,7 +95,8 @@ def dense_search(
     """
     settings = get_settings()
     k = top_k if top_k is not None else settings.TOP_K_CANDIDATES
-    query_vector = default_embedding_service.embed_query(query)
+    with _timed("embed_ms"):
+        query_vector = default_embedding_service.embed_query(query)
     effective_team_ids = team_ids or []
 
     is_postgres = db.bind is not None and db.bind.dialect.name == "postgresql"
@@ -102,7 +132,8 @@ def dense_search(
         ORDER BY c.embedding <=> CAST(:qvec AS vector)
         LIMIT :k
         """
-        rows = db.execute(text(stmt), params).fetchall()
+        with _timed("dense_ms"):
+            rows = db.execute(text(stmt), params).fetchall()
 
         results = []
         for r in rows:
@@ -138,7 +169,8 @@ def dense_search(
         if document_ids:
             query_db = query_db.filter(Chunk.document_id.in_(document_ids))
 
-        rows = query_db.all()
+        with _timed("dense_ms"):
+            rows = query_db.all()
         scored_results: List[Tuple[SearchResult, float]] = []
 
         for chunk, filename in rows:
@@ -211,7 +243,8 @@ def sparse_search(
         ORDER BY ts_rank_cd(c.tsv, plainto_tsquery('english', :q)) DESC
         LIMIT :k
         """
-        rows = db.execute(text(stmt), params).fetchall()
+        with _timed("sparse_ms"):
+            rows = db.execute(text(stmt), params).fetchall()
 
         results = []
         for r in rows:
@@ -247,7 +280,8 @@ def sparse_search(
         if document_ids:
             query_db = query_db.filter(Chunk.document_id.in_(document_ids))
 
-        rows = query_db.all()
+        with _timed("sparse_ms"):
+            rows = query_db.all()
         q_tokens = set(query.lower().split())
 
         scored_results: List[Tuple[SearchResult, float]] = []
@@ -340,7 +374,8 @@ def hybrid_search(
         top_k=candidate_k,
     )
 
-    fused = reciprocal_rank_fusion(dense_candidates, sparse_candidates, k=60)
+    with _timed("fusion_ms"):
+        fused = reciprocal_rank_fusion(dense_candidates, sparse_candidates, k=60)
     k_final = top_k if top_k is not None else settings.TOP_K_FINAL
     return fused[:k_final]
 
@@ -419,11 +454,12 @@ def retrieve_chunks(
             )
 
         # Step 2: Cross-encoder reranking
-        return default_reranker_service.rerank(
-            query=query,
-            candidates=candidates,
-            top_k=k_final,
-        )
+        with _timed("rerank_ms"):
+            return default_reranker_service.rerank(
+                query=query,
+                candidates=candidates,
+                top_k=k_final,
+            )
 
     else:
         # Default fallback to hybrid+rerank

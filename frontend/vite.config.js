@@ -7,6 +7,7 @@ export default defineConfig({
   server: {
     port: 5173,
     host: true,
+    allowedHosts: ['.ngrok-free.dev', '.ngrok-free.app', '.ngrok.app', '.trycloudflare.com', '.loca.lt'],
     proxy: {
       '/auth': 'http://127.0.0.1:8000',
       '/orgs': 'http://127.0.0.1:8000',
@@ -18,6 +19,7 @@ export default defineConfig({
       '/api-keys': 'http://127.0.0.1:8000',
       '/admin': 'http://127.0.0.1:8000',
       '/health': 'http://127.0.0.1:8000',
+      
     },
   },
 })

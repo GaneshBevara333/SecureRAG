@@ -1,7 +1,7 @@
 import json
 import logging
 from datetime import datetime
-from typing import Optional, List, Literal
+from typing import Dict, Optional, List, Literal
 from pydantic import BaseModel, Field
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import StreamingResponse
@@ -61,6 +61,7 @@ class QueryResponse(BaseModel):
     latency_ms: float
     cache_hit: bool = False
     query_log_id: Optional[str] = None
+    timings: Optional[Dict[str, float]] = None  # per-stage milliseconds (not set for cache hits)
 
 
 class QueryLogItem(BaseModel):
@@ -97,6 +98,7 @@ def run_query(
     # Follow-up questions depend on the conversation, so the cache (keyed by question text only) is skipped for them.
     has_history = bool(payload.history)
     cached = None
+    timings = None
     if not has_history:
         cached = get_cached_response(
             db=db,
@@ -142,6 +144,7 @@ def run_query(
         completion_tokens = result.get("completion_tokens", 0)
         retrieved_chunk_ids = result.get("retrieved_chunk_ids", [])
         scores = result.get("scores", [])
+        timings = result.get("timings")
 
         # Store response in cache for the user's current corpus_version (standalone questions only)
         if not has_history:
@@ -177,6 +180,7 @@ def run_query(
         latency_ms=latency_ms,
         cache_hit=cache_hit,
         query_log_id=query_log.id,
+        timings=timings,
     )
 
 
@@ -319,6 +323,7 @@ def run_query_stream(
                     "latency_ms": latency_ms,
                     "cache_hit": cache_hit,
                     "query_log_id": log.id,
+                    "timings": None if cache_hit else result.get("timings"),
                 }
             )
         except LLMUnavailableError as exc:
@@ -413,6 +418,7 @@ def run_comparison_stream(
                     "latency_ms": result["latency_ms"],
                     "cache_hit": False,
                     "query_log_id": log.id,
+                    "timings": result.get("timings"),
                     "compared_documents": compared,
                 }
             )

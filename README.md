@@ -168,7 +168,7 @@ Frontend UI will be running at `http://localhost:5173`.
 
 ## 5. Deployment Guide
 
-SecureRAG is architected to run completely on **free tiers** across modern cloud platforms.
+The database and frontend run on free tiers (Neon and Vercel). The **backend loads PyTorch models, so it needs about 2 GB of RAM**: Render's free web service (512 MB) is likely too small, so plan on a plan with at least 2 GB (for example Render Standard), another host with that much memory, or run it locally for demos.
 
 ### Database: Neon Serverless PostgreSQL
 1. Create a free account at [neon.tech](https://neon.tech) and create a PostgreSQL 16 project.
@@ -197,6 +197,7 @@ SecureRAG is architected to run completely on **free tiers** across modern cloud
    | `GEMINI_MODEL` | `gemini-3.5-flash` |
    | `EMBED_MODEL` | `BAAI/bge-small-en-v1.5` |
    | `RERANK_MODEL` | `cross-encoder/ms-marco-MiniLM-L-6-v2` |
+   | `CORS_ORIGINS` | Your deployed frontend URL, e.g. `https://my-app.vercel.app` (comma-separate several). **Required**: without it the browser blocks calls from your site |
    | `RATE_LIMIT_PER_MIN` | `20` |
    | `TOP_K_CANDIDATES` | `20` |
    | `TOP_K_FINAL` | `5` |

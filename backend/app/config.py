@@ -8,7 +8,10 @@ class Settings(BaseSettings):
     DATABASE_URL: str = "postgresql+psycopg://user:pass@localhost:5432/securerag"
     JWT_SECRET: str = "change-me"
     JWT_EXPIRE_MINUTES: int = 60
-    MAX_UPLOAD_MB: int = 35
+    MAX_UPLOAD_MB: int = 25
+    # Extra browser origins allowed to call the API, comma-separated.
+    # Set this to your deployed frontend, e.g. https://my-app.vercel.app
+    CORS_ORIGINS: str = ""
     GROQ_API_KEY: str = ""
     GROQ_MODEL: str = "openai/gpt-oss-120b"
     GEMINI_API_KEY: str = ""

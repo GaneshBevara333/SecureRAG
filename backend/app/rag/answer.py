@@ -1,12 +1,12 @@
 import logging
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Dict, Iterator, List, Optional
 
 from langchain_core.messages import SystemMessage, HumanMessage
 from sqlalchemy.orm import Session
 
-from app.retrieval.search import retrieve_chunks, SearchResult
+from app.retrieval.search import retrieve_chunks, SearchResult, collect_timings
 from app.llm.prompts import SYSTEM_PROMPT, format_context, build_rag_prompt
 from app.llm import providers
 from app.rag.history import clean_history, format_history, rewrite_question
@@ -14,6 +14,16 @@ from app.rag.history import clean_history, format_history, rewrite_question
 logger = logging.getLogger(__name__)
 
 NOT_FOUND_TEXT = "not found in your documents"
+
+
+def release_db_connection(db: Session) -> None:
+    """End the current (read-only) transaction so the connection goes back to the pool.
+
+    Called before any slow LLM call: otherwise a request keeps one pooled connection checked out
+    for the whole time the model is thinking or streaming, and a handful of simultaneous chats
+    would exhaust the pool.
+    """
+    db.commit()
 
 
 class LLMUnavailableError(RuntimeError):
@@ -29,6 +39,7 @@ class PreparedAnswer:
     messages: list
     prompt_str: str
     start_time: float
+    timings: Dict[str, float] = field(default_factory=dict)  # per-stage milliseconds
 
 
 def _content_to_text(content: Any) -> str:
@@ -59,21 +70,33 @@ def prepare_answer(
 ) -> PreparedAnswer:
     """Retrieve ACL-filtered chunks (using conversation memory) and build the LLM prompt."""
     start_time = time.perf_counter()
+    timings: Dict[str, float] = {}
 
     # Conversation memory: turn follow-ups ("make questions from it") into a standalone search query
     recent_history = clean_history(history)
-    search_query = rewrite_question(question, recent_history) if recent_history else question
+    if recent_history:
+        release_db_connection(db)  # the rewrite is an LLM call; don't hold a connection during it
+        rewrite_start = time.perf_counter()
+        search_query = rewrite_question(question, recent_history)
+        timings["rewrite_ms"] = round((time.perf_counter() - rewrite_start) * 1000.0, 1)
+    else:
+        search_query = question
 
-    chunks: List[SearchResult] = retrieve_chunks(
-        db=db,
-        query=search_query,
-        org_id=org_id,
-        user_id=user_id,
-        is_admin=is_admin,
-        team_ids=team_ids,
-        retrieval_mode=retrieval_mode,
-        top_k=top_k,
-    )
+    retrieval_start = time.perf_counter()
+    with collect_timings() as stage_timings:
+        chunks: List[SearchResult] = retrieve_chunks(
+            db=db,
+            query=search_query,
+            org_id=org_id,
+            user_id=user_id,
+            is_admin=is_admin,
+            team_ids=team_ids,
+            retrieval_mode=retrieval_mode,
+            top_k=top_k,
+        )
+    timings.update(stage_timings)
+    timings["retrieval_ms"] = round((time.perf_counter() - retrieval_start) * 1000.0, 1)
+    release_db_connection(db)  # retrieval is done; the LLM call below must not hold a connection
 
     context_str = format_context(chunks)
     prompt_str = build_rag_prompt(question, context_str, format_history(recent_history))
@@ -87,6 +110,7 @@ def prepare_answer(
         messages=messages,
         prompt_str=prompt_str,
         start_time=start_time,
+        timings=timings,
     )
 
 
@@ -102,6 +126,7 @@ def _not_found_result(prep: PreparedAnswer) -> Dict[str, Any]:
         "scores": [],
         "prompt_tokens": max(1, (len(SYSTEM_PROMPT) + len(prep.question)) // 4),
         "completion_tokens": max(1, len(NOT_FOUND_TEXT) // 4),
+        "timings": {**prep.timings, "total_ms": round(latency_ms, 1)},
     }
 
 
@@ -144,6 +169,9 @@ def _finish(prep: PreparedAnswer, answer_text: str, response: Any, llm: Any) -> 
             for c in prep.chunks
         ]
 
+    timings = {**prep.timings, "total_ms": round(latency_ms, 1)}
+    logger.info("rag_timings %s", timings)  # per-stage milliseconds; never logs the question text
+
     return {
         "answer": answer_text,
         "citations": citations,
@@ -154,6 +182,7 @@ def _finish(prep: PreparedAnswer, answer_text: str, response: Any, llm: Any) -> 
         "scores": [c.score for c in prep.chunks],
         "prompt_tokens": prompt_tokens,
         "completion_tokens": completion_tokens,
+        "timings": timings,
     }
 
 
@@ -175,12 +204,14 @@ def generate_rag_answer(
     if not prep.chunks:
         return _not_found_result(prep)
 
+    llm_start = time.perf_counter()
     try:
         llm = providers.get_llm()
         response = llm.invoke(prep.messages)
     except Exception as exc:
         logger.exception("LLM call failed")
         raise LLMUnavailableError(f"{type(exc).__name__}: {exc}") from exc
+    prep.timings["llm_ms"] = round((time.perf_counter() - llm_start) * 1000.0, 1)
 
     answer_text = _content_to_text(response.content)
     if not answer_text.strip():
@@ -202,11 +233,14 @@ def stream_prepared_answer(prep: PreparedAnswer) -> Iterator[Dict[str, Any]]:
     parts: List[str] = []
     merged = None
     llm = None
+    llm_start = time.perf_counter()
     try:
         llm = providers.get_llm()
         for chunk in llm.stream(prep.messages):
             text = _content_to_text(chunk.content)
             if text:
+                if not parts:
+                    prep.timings["llm_first_token_ms"] = round((time.perf_counter() - llm_start) * 1000.0, 1)
                 parts.append(text)
                 yield {"type": "token", "text": text}
             try:
@@ -217,6 +251,7 @@ def stream_prepared_answer(prep: PreparedAnswer) -> Iterator[Dict[str, Any]]:
         logger.exception("LLM streaming failed")
         raise LLMUnavailableError(f"{type(exc).__name__}: {exc}") from exc
 
+    prep.timings["llm_ms"] = round((time.perf_counter() - llm_start) * 1000.0, 1)
     answer_text = "".join(parts)
     if not answer_text.strip():
         raise LLMUnavailableError("The model returned an empty answer")
